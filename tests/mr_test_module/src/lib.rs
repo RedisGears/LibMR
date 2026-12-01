@@ -936,7 +936,6 @@ fn init_func(ctx: &Context, args: &[RedisString]) -> Status {
                 dup: None,
                 serialize: None,
                 deserialize: None,
-                tostring: None,
             },
             sendReply: None,
             hashTag: None,

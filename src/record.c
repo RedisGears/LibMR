@@ -41,11 +41,6 @@ static void* ErrorRecord_ObjectDeserialize(ReaderSerializationCtx* sctx, MRError
     return MR_ErrorRecordCreate(str);
 }
 
-static char* ErrorRecord_ObjectToString(void* arg) {
-    ErrorRecord* errorRecord = arg;
-    return errorRecord->error;
-}
-
 static void ErrorRecord_SendAsRedisReply(RedisModuleCtx* ctx, void* record) {
     ErrorRecord* errorRecord = record;
     RedisModule_ReplyWithError(ctx, errorRecord->error);
@@ -59,7 +54,6 @@ static MRRecordType ErrorRecordType = {
             .dup = ErrorRecord_ObjectDuplicate,
             .serialize = ErrorRecord_ObjectSerialize,
             .deserialize = ErrorRecord_ObjectDeserialize,
-            .tostring = ErrorRecord_ObjectToString,
     },
     .sendReply = ErrorRecord_SendAsRedisReply,
     .hashTag = NULL,
