@@ -1180,6 +1180,12 @@ static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
                 goto malformed_step;
             }
             s.bStep.argsType = sd->type;
+            /* A registered argument type means the callback expects a decoded argument object.
+             * Reject a payload that omits it; otherwise an internal command can receive NULL and
+             * dereference it (for example TS.INTERNAL_MGET). */
+            if (s.bStep.argsType && !hasArgs) {
+                goto malformed_step;
+            }
             if (hasArgs) {
                 if (!s.bStep.argsType || !s.bStep.argsType->deserialize || !s.bStep.argsType->free) {
                     goto malformed_step;
