@@ -82,10 +82,6 @@ pub extern "C" fn rust_obj_deserialize<T: Record>(
     Box::into_raw(Box::new(MRBaseRecord::new(obj))) as *mut c_void
 }
 
-pub extern "C" fn rust_obj_to_string(_arg: *mut c_void) -> *mut c_char {
-    0 as *mut c_char
-}
-
 pub extern "C" fn rust_obj_send_reply(
     _arg1: *mut RedisModuleCtx,
     _record: *mut ::std::os::raw::c_void,
@@ -107,7 +103,6 @@ fn register_record<T: Record>() -> *mut MRRecordType {
                 dup: Some(rust_obj_dup::<T>),
                 serialize: Some(rust_obj_serialize::<T>),
                 deserialize: Some(rust_obj_deserialize::<T>),
-                tostring: Some(rust_obj_to_string),
             },
             sendReply: Some(rust_obj_send_reply),
             hashTag: Some(rust_obj_hash_slot::<T>),

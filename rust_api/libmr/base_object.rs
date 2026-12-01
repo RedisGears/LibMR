@@ -61,10 +61,6 @@ pub extern "C" fn rust_obj_deserialize<T: BaseObject>(
     Box::into_raw(Box::new(obj)) as *mut c_void
 }
 
-pub extern "C" fn rust_obj_to_string(_arg: *mut c_void) -> *mut c_char {
-    std::ptr::null_mut()
-}
-
 /// All the types which are required to work with MR API are required to
 /// have an implementation of this trait.
 pub trait BaseObject: Clone + Serialize + Deserialize<'static> {
@@ -81,7 +77,6 @@ pub(crate) fn register<T: BaseObject>() -> *mut MRObjectType {
             dup: Some(rust_obj_dup::<T>),
             serialize: Some(rust_obj_serialize::<T>),
             deserialize: Some(rust_obj_deserialize::<T>),
-            tostring: Some(rust_obj_to_string),
         }));
 
         MR_RegisterObject(obj);
