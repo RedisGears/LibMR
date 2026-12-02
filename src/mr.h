@@ -42,7 +42,6 @@ typedef void (*ObjectFree)(void* arg);
 typedef void* (*ObjectDuplicate)(void* arg);
 typedef void (*ObjectSerialize)(WriteSerializationCtx* sctx, void* arg, MRError** error);
 typedef void* (*ObjectDeserialize)(ReaderSerializationCtx* sctx, MRError** error);
-typedef char* (*ObjectToString)(void* arg);
 
 /* represent map reduce object type */
 typedef struct MRObjectType{
@@ -52,7 +51,6 @@ typedef struct MRObjectType{
     ObjectDuplicate dup;
     ObjectSerialize serialize;
     ObjectDeserialize deserialize;
-    ObjectToString tostring;
 }MRObjectType;
 
 typedef size_t functionId;
