@@ -49,3 +49,13 @@ def testShortFormClusterSetWithoutSlotRangesApi(env, conn):
     env.expect('MRTESTS.CLUSTERSET').error().contains('Failed to set cluster topology')
     # Wrong arity is rejected up front, regardless of the API's availability.
     env.expect('MRTESTS.CLUSTERSET', 'AUTH').error().contains('Could not parse cluster set arguments')
+
+@MRTestDecorator(skipClusterInitialisation=True)
+def testMalformedInternalExecutionDataDoesNotAbort(env, conn):
+    promote_internal_client_if_supported(conn=conn)
+    # INNERCOMMUNICATION's internal function id routes this payload through
+    # MR_ExecutionDeserialize. A truncated execution id used to assert in Redis.
+    env.expect(
+        'MRTESTS.INNERCOMMUNICATION', '0', '0', str(1 << 63), b'bad', '0'
+    ).error().contains('ERR malformed execution data')
+    env.expect('ping').equal('PONG')
