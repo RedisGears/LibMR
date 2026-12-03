@@ -50,7 +50,7 @@ def testShortFormClusterSetWithoutSlotRangesApi(env, conn):
     # Wrong arity is rejected up front, regardless of the API's availability.
     env.expect('MRTESTS.CLUSTERSET', 'AUTH').error().contains('Could not parse cluster set arguments')
 
-@MRTestDecorator(skipClusterInitialisation=True)
+@MRTestDecorator()
 def testMalformedInternalExecutionDataDoesNotAbort(env, conn):
     promote_internal_client_if_supported(conn=conn)
     # INNERCOMMUNICATION's internal function id routes this payload through
