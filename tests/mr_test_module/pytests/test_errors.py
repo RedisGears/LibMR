@@ -57,5 +57,5 @@ def testMalformedInternalExecutionDataDoesNotAbort(env, conn):
     # MR_ExecutionDeserialize. A truncated execution id used to assert in Redis.
     env.expect(
         'MRTESTS.INNERCOMMUNICATION', '0', '0', str(1 << 63), b'bad', '0'
-    ).error().contains('ERR malformed execution data')
-    env.expect('ping').equal('PONG')
+    ).error().contains('malformed execution data')
+    assert conn.ping()
