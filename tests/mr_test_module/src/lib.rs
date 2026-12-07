@@ -7,6 +7,8 @@
  * GNU Affero General Public License v3 (AGPLv3).
  */
 
+mod event_loop_gate;
+
 use mr::redis_module;
 
 use redis_module::redisraw::bindings::{
@@ -962,6 +964,9 @@ redis_module! {
     data_types: [],
     init: init_func,
     commands: [
+        ["lmrtest.pauseeventloop", event_loop_gate::pause, "readonly deny-script", 0,0,0, AclCategory::None],
+        ["lmrtest.eventloopgate", event_loop_gate::state, "readonly deny-script", 0,0,0, AclCategory::None],
+        ["lmrtest.resumeeventloop", event_loop_gate::resume, "readonly deny-script", 0,0,0, AclCategory::None],
         ["lmrtest.dbsize", lmr_dbsize, "readonly", 0,0,0, AclCategory::None],
         ["lmrtest.get", lmr_get, "readonly", 0,0,0, AclCategory::None],
         ["lmrtest.readallkeys", lmr_read_all_keys, "readonly", 0,0,0, AclCategory::None],
