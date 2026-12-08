@@ -1,4 +1,6 @@
 import unittest
+import struct
+from redis.exceptions import ResponseError
 
 from common import MRTestDecorator, is_redis_version_is_lower_than, promote_internal_client_if_supported
 
@@ -34,6 +36,20 @@ def testInternalCommandFromScript(env, conn):
     env.expect('eval', "return redis.call('MRTESTS.CLUSTERSETFROMSHARD')", '0').error().contains('command is not allowed from script')
     env.expect('eval', "return redis.call('MRTESTS.INFOCLUSTER')", '0').error().contains('command is not allowed from script')
     env.expect('eval', "return redis.call('MRTESTS.FORCESHARDSCONNECTION')", '0').error().contains('command is not allowed from script')
+
+@MRTestDecorator(skipClusterInitialisation=True)
+def testMalformedExecutionDataDoesNotAbortRedis(env, conn):
+    # Redis 8 marks the inter-shard command internal; older Redis releases
+    # expose it as an ordinary module command.
+    promote_internal_client_if_supported(conn=conn)
+    malformed_payloads = (b'', struct.pack('@l', -1))
+    for message_id, payload in enumerate(malformed_payloads, start=1):
+        try:
+            conn.execute_command('MRTESTS.INNERCOMMUNICATION', 's', 'r', str(1 << 63), payload, str(message_id))
+            env.assertTrue(False, message='malformed execution data should return an error')
+        except ResponseError as error:
+            env.assertIn('malformed execution data', str(error))
+        env.assertTrue(conn.ping())
 
 @MRTestDecorator(skipClusterInitialisation=True)
 def testShortFormClusterSetWithoutSlotRangesApi(env, conn):
