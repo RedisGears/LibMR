@@ -41,6 +41,9 @@ def testInternalCommandFromScript(env, conn):
 def testMalformedExecutionDataDoesNotAbortRedis(env, conn):
     # Redis 8 marks the inter-shard command internal; older Redis releases
     # expose it as an ordinary module command.
+    # Use a direct shard connection so redis-py does not try to route this
+    # keyless internal command through the cluster router.
+    conn = env.getConnection(shardId=1)
     promote_internal_client_if_supported(conn=conn)
     malformed_payloads = (b'', struct.pack('@l', -1))
     for message_id, payload in enumerate(malformed_payloads, start=1):
