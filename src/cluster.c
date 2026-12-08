@@ -1517,16 +1517,23 @@ static void MR_ClusterSetFromCommand(void* ctx){
     RedisModule_UnblockClient(csCtx->bc, csCtx);
 }
 
-static int MR_ClusterSetUnblock(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
-    ClusterSetCtx* csCtx = RedisModule_GetBlockedClientPrivateData(ctx);
-    const char* errReply = csCtx->errReply;
+/* Redis invokes this even when a disconnected client has no reply callback. */
+static void MR_ClusterSetFreePD(RedisModuleCtx *ctx, void *privdata) {
+    ClusterSetCtx* csCtx = privdata;
+    if (!csCtx) {
+        return;
+    }
     for(size_t i = 0 ; i < csCtx->argc ; ++i){
         RedisModule_FreeString(NULL, csCtx->argv[i]);
     }
     MR_FREE(csCtx->argv);
     MR_FREE(csCtx);
-    if (errReply) {
-        RedisModule_ReplyWithError(ctx, errReply);
+}
+
+static int MR_ClusterSetUnblock(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
+    ClusterSetCtx* csCtx = RedisModule_GetBlockedClientPrivateData(ctx);
+    if (csCtx->errReply) {
+        RedisModule_ReplyWithError(ctx, csCtx->errReply);
     } else {
         RedisModule_ReplyWithSimpleString(ctx, "OK");
     }
@@ -1535,7 +1542,7 @@ static int MR_ClusterSetUnblock(RedisModuleCtx *ctx, RedisModuleString **argv, i
 
 static int MR_ClusterSetInternal(RedisModuleCtx *ctx, RedisModuleString **argv, int argc, bool force){
     ClusterSetCtx* csCtx = MR_ALLOC(sizeof(*csCtx));
-    csCtx->bc = RedisModule_BlockClient(ctx, MR_ClusterSetUnblock, NULL, NULL, 0);
+    csCtx->bc = RedisModule_BlockClient(ctx, MR_ClusterSetUnblock, NULL, MR_ClusterSetFreePD, 0);
     csCtx->argv = argv;
     csCtx->argc = argc;
     csCtx->force = force;

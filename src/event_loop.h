@@ -28,6 +28,10 @@ MR_LoopTaskCtx* MR_EventLoopAddTaskWithDelay(EventLoopTaskCallback callback, voi
  * apply. */
 void MR_EventLoopDelayTaskCancel(MR_LoopTaskCtx* dtCtx);
 
+/* Keep the scheduler private in production, but linkable by the test module. */
+#ifdef LIBMR_TESTING
+__attribute__((visibility("default")))
+#endif
 void MR_EventLoopAddTask(EventLoopTaskCallback callback, void* ctx);
 struct event_base* MR_EventLoopGet();
 void MR_EventLoopStart();

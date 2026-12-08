@@ -1,5 +1,9 @@
 GCC_FLAGS=-DREDISMODULE_EXPERIMENTAL_API -g -ggdb
 LD_FLAGS=-g -ggdb
+# The test module calls the private event-loop scheduler for deterministic races.
+ifeq ($(MODULE_NAME),MRTESTS)
+	GCC_FLAGS+=-DLIBMR_TESTING
+endif
 ifeq ($(DEBUG),1)
 	GCC_FLAGS+=-O0
 else
