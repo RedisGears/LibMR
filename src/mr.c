@@ -2043,8 +2043,16 @@ static void MR_RemoteTaskDone(RedisModuleCtx *ctx, const char *sender_id, uint8_
     RemoteTaskResult remoteTaskRes;
 
     if (mr_BufferReaderReadLongLong(&buffReader, NULL)) {
-        remoteTaskRes.res = MR_RecordDeSerialize(&buffReader);
-        remoteTaskRes.replyType = ReplyType_OK;
+        Record* result = MR_RecordDeSerialize(&buffReader);
+        if (MR_IsError(result)) {
+            const char* error = MR_ErrorRecordGetError(result);
+            remoteTaskRes.error = MR_ErrorCreate(error, strlen(error));
+            remoteTaskRes.replyType = ReplyType_ERROR;
+            MR_RecordFree(result);
+        } else {
+            remoteTaskRes.res = result;
+            remoteTaskRes.replyType = ReplyType_OK;
+        }
     } else {
         const char* errMsg = mr_BufferReaderReadString(&buffReader, NULL);
         remoteTaskRes.error = MR_ErrorCreate(errMsg, strlen(errMsg));
@@ -2137,6 +2145,20 @@ static void MR_RemoteTaskInternal(void* pd) {
     replyMsg->sender = MR_STRDUP(sender);
     replyMsg->id = MR_ALLOC(idLen);
     memcpy(replyMsg->id, id, idLen);
+
+    if (MR_IsError(r)) {
+        const char* errorMessage = MR_ErrorRecordGetError(r);
+        MRError* recordError = MR_ErrorCreate(errorMessage, strlen(errorMessage));
+        MR_RecordFree(r);
+        if (args && sd->type->free) {
+            sd->type->free(args);
+        }
+        MR_RemoteTaskErrorOnRemote(replyMsg, recordError);
+        RedisModule_ThreadSafeContextLock(mr_staticCtx);
+        RedisModule_FreeString(NULL, payload);
+        RedisModule_ThreadSafeContextUnlock(mr_staticCtx);
+        return;
+    }
 
     ((RemoteTask)sd->callback)(r, args, MR_RemoteTaskDoneOnRemote, MR_RemoteTaskErrorOnRemote, replyMsg);
 
