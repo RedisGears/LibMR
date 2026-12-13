@@ -1102,6 +1102,78 @@ static void MR_ReceivedExecution(void* ctx) {
     MR_ClusterCopyAndSendMsg(e->id, ACK_EXECUTION_FUNCTION_ID, e->id, ID_LEN);
 }
 
+static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
+    int readError = 0;
+    long long stepTypeValue = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || stepTypeValue < StepType_Reader || stepTypeValue > StepType_InternalCommand) {
+        goto malformed_step;
+    }
+    step->bStep.type = (StepType)stepTypeValue;
+
+    long long hasName = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || (hasName != 0 && hasName != 1)) {
+        goto malformed_step;
+    }
+
+    size_t nameLen = 0;
+    char* name = NULL;
+    if (hasName) {
+        name = mr_BufferReaderReadBuff(buffReader, &nameLen, &readError);
+        if (readError || !name || nameLen == 0 || name[nameLen - 1] != '\0') {
+            goto malformed_step;
+        }
+    }
+
+    long long hasArgs = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || (hasArgs != 0 && hasArgs != 1)) {
+        goto malformed_step;
+    }
+
+    StepDefinition* sd = NULL;
+    if (step->bStep.type == StepType_Reshuffle || step->bStep.type == StepType_Collect) {
+        if (hasName || hasArgs) {
+            goto malformed_step;
+        }
+    } else {
+        if (!name || !*name) {
+            goto malformed_step;
+        }
+        sd = MR_GetStepDefinition(step->bStep.type, name);
+        if (!sd) {
+            goto malformed_step;
+        }
+        step->bStep.argsType = sd->type;
+        if (hasArgs) {
+            if (!step->bStep.argsType || !step->bStep.argsType->deserialize || !step->bStep.argsType->free) {
+                goto malformed_step;
+            }
+            MRError* argsError = NULL;
+            step->bStep.args = step->bStep.argsType->deserialize(buffReader, &argsError);
+            if (argsError) {
+                MR_ErrorFree(argsError);
+                goto malformed_step;
+            }
+            if (!step->bStep.args) {
+                goto malformed_step;
+            }
+        }
+        /* Keep the name in the input buffer until decoding succeeds. */
+        step->bStep.name = MR_STRDUP(name);
+    }
+
+    MR_InitializeFromStepDef(step, sd);
+    return true;
+
+malformed_step:
+    if (step->bStep.args && step->bStep.argsType && step->bStep.argsType->free) {
+        step->bStep.argsType->free(step->bStep.args);
+    }
+    if (step->bStep.name) {
+        MR_FREE(step->bStep.name);
+    }
+    return false;
+}
+
 static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
     int readError = 0;
     size_t executionIdLen = 0;
@@ -1137,82 +1209,15 @@ static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
     Step* child = NULL;
     for (size_t i = 0; i < nSteps; ++i) {
         Step s = {0};
-        long long stepTypeValue = 0;
-        long long hasName = 0;
-        long long hasArgs = 0;
-        size_t nameLen = 0;
-        char* name = NULL;
-        StepDefinition* sd = NULL;
-
-        stepTypeValue = mr_BufferReaderReadLongLong(buffReader, &readError);
-        if (readError || stepTypeValue < StepType_Reader || stepTypeValue > StepType_InternalCommand) {
-            goto malformed_step;
+        if (!MR_DeserializeStep(buffReader, &s)) {
+            MR_FreeExecution(e);
+            return NULL;
         }
-        s.bStep.type = (StepType)stepTypeValue;
-
-        hasName = mr_BufferReaderReadLongLong(buffReader, &readError);
-        if (readError || (hasName != 0 && hasName != 1)) {
-            goto malformed_step;
-        }
-        if (hasName) {
-            name = mr_BufferReaderReadBuff(buffReader, &nameLen, &readError);
-            if (readError || !name || nameLen == 0 || name[nameLen - 1] != '\0') {
-                goto malformed_step;
-            }
-            s.bStep.name = MR_STRDUP(name);
-        }
-
-        hasArgs = mr_BufferReaderReadLongLong(buffReader, &readError);
-        if (readError || (hasArgs != 0 && hasArgs != 1)) {
-            goto malformed_step;
-        }
-
-        if (s.bStep.type == StepType_Reshuffle || s.bStep.type == StepType_Collect) {
-            if (hasName || hasArgs) {
-                goto malformed_step;
-            }
-        } else {
-            if (!s.bStep.name || !*s.bStep.name) {
-                goto malformed_step;
-            }
-            sd = MR_GetStepDefinition(s.bStep.type, s.bStep.name);
-            if (!sd) {
-                goto malformed_step;
-            }
-            s.bStep.argsType = sd->type;
-            if (hasArgs) {
-                if (!s.bStep.argsType || !s.bStep.argsType->deserialize || !s.bStep.argsType->free) {
-                    goto malformed_step;
-                }
-                MRError* argsError = NULL;
-                s.bStep.args = s.bStep.argsType->deserialize(buffReader, &argsError);
-                if (argsError) {
-                    MR_ErrorFree(argsError);
-                    goto malformed_step;
-                }
-                if (!s.bStep.args) {
-                    goto malformed_step;
-                }
-            }
-        }
-
-        MR_InitializeFromStepDef(&s, sd);
         s.flags = 0;
         s.index = i;
         s.child = child;
         e->steps = array_append(e->steps, s);
         child = e->steps + array_len(e->steps) - 1;
-        continue;
-
-malformed_step:
-        if (s.bStep.args && s.bStep.argsType && s.bStep.argsType->free) {
-            s.bStep.argsType->free(s.bStep.args);
-        }
-        if (s.bStep.name) {
-            MR_FREE(s.bStep.name);
-        }
-        MR_FreeExecution(e);
-        return NULL;
     }
     return e;
 }
@@ -2134,17 +2139,29 @@ static void MR_RemoteTaskInternal(void* pd) {
     StepDefinition* sd = mr_dictFetchValue(mrCtx.remoteTasksDict, remoteTaskName);
     RedisModule_Assert(sd);
 
-    MRError* error = NULL;
-    void *args = sd->type->deserialize(&buffReader, &error);
-    /* todo: handler serialization failure */
-
-    Record *r = MR_RecordDeSerialize(&buffReader);
-    /* todo: handler serialization failure */
-
     RunOnKeyReplyMsg *replyMsg = MR_ALLOC(sizeof(*replyMsg));
     replyMsg->sender = MR_STRDUP(sender);
     replyMsg->id = MR_ALLOC(idLen);
     memcpy(replyMsg->id, id, idLen);
+
+    MRError* error = NULL;
+    void *args = sd->type->deserialize(&buffReader, &error);
+    if (error || !args) {
+        if (args && sd->type->free) {
+            sd->type->free(args);
+        }
+        if (!error) {
+            static const char message[] = "failed to deserialize remote task arguments";
+            error = MR_ErrorCreate(message, sizeof(message) - 1);
+        }
+        MR_RemoteTaskErrorOnRemote(replyMsg, error);
+        RedisModule_ThreadSafeContextLock(mr_staticCtx);
+        RedisModule_FreeString(NULL, payload);
+        RedisModule_ThreadSafeContextUnlock(mr_staticCtx);
+        return;
+    }
+
+    Record *r = MR_RecordDeSerialize(&buffReader);
 
     if (MR_IsError(r)) {
         const char* errorMessage = MR_ErrorRecordGetError(r);
