@@ -55,15 +55,17 @@ def testMalformedExecutionDataDoesNotAbortRedis(env, conn):
     execution_id = b'0' * (40 + struct.calcsize('@l'))
     empty_plan = pack_buffer(execution_id) + pack_long(100) + pack_long(0)
 
-    def mapper_plan(args):
+    def mapper_plan(args=None):
         return (pack_buffer(execution_id) + pack_long(100) + pack_long(1) +
                 pack_long(1) + pack_long(1) + pack_buffer(b'TypeMapper\0') +
-                pack_long(1) + pack_buffer(args))
+                pack_long(1 if args is not None else 0) +
+                (pack_buffer(args) if args is not None else b''))
 
     malformed_payloads = (
         b'',
         struct.pack('@l', -1),
         empty_plan,
+        mapper_plan(),         # typed mapper step without its required args
         mapper_plan(b'\xff'),  # invalid UTF-8
         mapper_plan(b'{'),      # invalid JSON
     )

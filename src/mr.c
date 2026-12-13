@@ -1143,6 +1143,9 @@ static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
             goto malformed_step;
         }
         step->bStep.argsType = sd->type;
+        if ((step->bStep.argsType != NULL) != (hasArgs != 0)) {
+            goto malformed_step;
+        }
         if (hasArgs) {
             if (!step->bStep.argsType || !step->bStep.argsType->deserialize || !step->bStep.argsType->free) {
                 goto malformed_step;
