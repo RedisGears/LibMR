@@ -1116,7 +1116,7 @@ static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
     }
 
     long long nStepsValue = mr_BufferReaderReadLongLong(buffReader, &readError);
-    if (readError || nStepsValue < 0) {
+    if (readError || nStepsValue <= 0) {
         return NULL;
     }
 

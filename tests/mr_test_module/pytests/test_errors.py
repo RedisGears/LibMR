@@ -45,7 +45,28 @@ def testMalformedExecutionDataDoesNotAbortRedis(env, conn):
     # keyless internal command through the cluster router.
     conn = env.getConnection(shardId=1)
     promote_internal_client_if_supported(conn=conn)
-    malformed_payloads = (b'', struct.pack('@l', -1))
+
+    def pack_long(value):
+        return struct.pack('@l', value)
+
+    def pack_buffer(value):
+        return pack_long(len(value)) + value
+
+    execution_id = b'0' * (40 + struct.calcsize('@l'))
+    empty_plan = pack_buffer(execution_id) + pack_long(100) + pack_long(0)
+
+    def mapper_plan(args):
+        return (pack_buffer(execution_id) + pack_long(100) + pack_long(1) +
+                pack_long(1) + pack_long(1) + pack_buffer(b'TypeMapper\0') +
+                pack_long(1) + pack_buffer(args))
+
+    malformed_payloads = (
+        b'',
+        struct.pack('@l', -1),
+        empty_plan,
+        mapper_plan(b'\xff'),  # invalid UTF-8
+        mapper_plan(b'{'),      # invalid JSON
+    )
     for message_id, payload in enumerate(malformed_payloads, start=1):
         try:
             conn.execute_command('MRTESTS.INNERCOMMUNICATION', 's', 'r', str(1 << 63), payload, str(message_id))

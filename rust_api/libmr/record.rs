@@ -18,7 +18,7 @@ use serde_json::{from_str, to_string};
 
 use std::os::raw::{c_char, c_void};
 
-use crate::libmr::base_object::BaseObject;
+use crate::libmr::base_object::{set_deserialize_error, BaseObject};
 
 use std::collections::HashMap;
 
@@ -71,13 +71,35 @@ pub extern "C" fn rust_obj_deserialize<T: Record>(
     sctx: *mut ReaderSerializationCtx,
     error: *mut *mut MRError,
 ) -> *mut c_void {
+    if error.is_null() {
+        return std::ptr::null_mut();
+    }
+
     let mut len: usize = 0;
     let s = unsafe { MR_SerializationCtxReadBuffer(sctx, &mut len as *mut usize, error) };
     if !(unsafe { *error }).is_null() {
-        return 0 as *mut c_void;
+        return std::ptr::null_mut();
     }
-    let s = str::from_utf8(unsafe { slice::from_raw_parts(s as *const u8, len) }).unwrap();
-    let mut obj: T = from_str(s).unwrap();
+
+    if s.is_null() || len > isize::MAX as usize {
+        set_deserialize_error(error, "invalid serialized record buffer");
+        return std::ptr::null_mut();
+    }
+    let bytes = unsafe { slice::from_raw_parts(s as *const u8, len) };
+    let s = match str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(err) => {
+            set_deserialize_error(error, &format!("invalid UTF-8 in serialized record: {err}"));
+            return std::ptr::null_mut();
+        }
+    };
+    let mut obj: T = match from_str(s) {
+        Ok(obj) => obj,
+        Err(err) => {
+            set_deserialize_error(error, &format!("invalid serialized record: {err}"));
+            return std::ptr::null_mut();
+        }
+    };
     obj.init();
     Box::into_raw(Box::new(MRBaseRecord::new(obj))) as *mut c_void
 }

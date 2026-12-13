@@ -8,7 +8,7 @@
  */
 
 use crate::libmr_c_raw::bindings::{
-    MRError, MRObjectType, MR_RegisterObject, MR_SerializationCtxReadBuffer,
+    MRError, MRObjectType, MR_ErrorCreate, MR_RegisterObject, MR_SerializationCtxReadBuffer,
     MR_SerializationCtxWriteBuffer, ReaderSerializationCtx, WriteSerializationCtx,
 };
 
@@ -50,15 +50,48 @@ pub extern "C" fn rust_obj_deserialize<T: BaseObject>(
     sctx: *mut ReaderSerializationCtx,
     error: *mut *mut MRError,
 ) -> *mut c_void {
+    if error.is_null() {
+        return std::ptr::null_mut();
+    }
+
     let mut len: usize = 0;
     let s = unsafe { MR_SerializationCtxReadBuffer(sctx, &mut len as *mut usize, error) };
     if !(unsafe { *error }).is_null() {
-        return 0 as *mut c_void;
+        return std::ptr::null_mut();
     }
-    let s = str::from_utf8(unsafe { slice::from_raw_parts(s as *const u8, len) }).unwrap();
-    let mut obj: T = from_str(s).unwrap();
+
+    if s.is_null() || len > isize::MAX as usize {
+        set_deserialize_error(error, "invalid serialized object buffer");
+        return std::ptr::null_mut();
+    }
+    let bytes = unsafe { slice::from_raw_parts(s as *const u8, len) };
+    let s = match str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(err) => {
+            set_deserialize_error(error, &format!("invalid UTF-8 in serialized object: {err}"));
+            return std::ptr::null_mut();
+        }
+    };
+    let mut obj: T = match from_str(s) {
+        Ok(obj) => obj,
+        Err(err) => {
+            set_deserialize_error(error, &format!("invalid serialized object: {err}"));
+            return std::ptr::null_mut();
+        }
+    };
     obj.init();
     Box::into_raw(Box::new(obj)) as *mut c_void
+}
+
+pub(crate) fn set_deserialize_error(error: *mut *mut MRError, message: &str) {
+    if error.is_null() {
+        return;
+    }
+    unsafe {
+        if (*error).is_null() {
+            *error = MR_ErrorCreate(message.as_ptr() as *const c_char, message.len());
+        }
+    }
 }
 
 /// All the types which are required to work with MR API are required to
