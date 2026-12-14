@@ -81,7 +81,7 @@ long long mr_BufferReaderReadLongLong(mr_BufferReader* br, int* error){
 char* mr_BufferReaderReadBuff(mr_BufferReader* br, size_t* len, int* error){
     int internalErr = 0;
     *len = (size_t)mr_BufferReaderReadLongLong(br, &internalErr);
-    if(internalErr || (br->location + *len > br->buff->size)){
+    if (internalErr || br->location > br->buff->size || *len > br->buff->size - br->location) {
         RedisModule_Assert(error);
         *error = 1;
         return NULL;

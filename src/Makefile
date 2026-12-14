@@ -44,6 +44,7 @@ all: $(ARTIFACT_NAME)
 
 uname_S := $(shell uname -s 2>/dev/null)
 ifeq ($(uname_S),Darwin)
+	GCC_FLAGS+=-fblocks
 	OPENSSL_PREFIX:=$(shell brew --prefix openssl 2>/dev/null || echo $(OPENSSL_PREFIX))
 	GCC_FLAGS+=-I$(OPENSSL_PREFIX)/include/
 else

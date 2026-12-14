@@ -101,12 +101,31 @@ void MR_RecordSerialize(Record* r, mr_BufferWriter* writer){
 }
 
 Record* MR_RecordDeSerialize(mr_BufferReader* reader) {
-    size_t id = mr_BufferReaderReadLongLong(reader, NULL);
+    int readError = 0;
+    long long id = mr_BufferReaderReadLongLong(reader, &readError);
+    if (readError || id < 0) {
+        return MR_ErrorRecordCreate("malformed serialized record type");
+    }
+
     MRObjectType* type = MR_GetObjectType(id);
+    if (!type || !type->deserialize || !type->free) {
+        return MR_ErrorRecordCreate("unknown serialized record type");
+    }
+
     MRError* err = NULL;
     Record* r = type->deserialize(reader, &err);
-    // todo: handle deserialization failure
-    RedisModule_Assert(!err);
+    if (err || !r) {
+        const char* message = err ? MR_ErrorGetMessage(err) : "failed to deserialize record";
+        Record* errorRecord = MR_ErrorRecordCreate(message);
+        if (r) {
+            type->free(r);
+        }
+        if (err) {
+            MR_ErrorFree(err);
+        }
+        return errorRecord;
+    }
+
     r->recordType = (MRRecordType*)type;
     return r;
 }

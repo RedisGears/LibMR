@@ -20,6 +20,7 @@
 #include "utils/thpool.h"
 #include "utils/adlist.h"
 #include "utils/buffer.h"
+#include "utils/defer.h"
 
 #include <pthread.h>
 #include <hiredis.h>
@@ -1102,47 +1103,127 @@ static void MR_ReceivedExecution(void* ctx) {
     MR_ClusterCopyAndSendMsg(e->id, ACK_EXECUTION_FUNCTION_ID, e->id, ID_LEN);
 }
 
-static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
-    size_t executionIdLen;
-    const char* executionId = mr_BufferReaderReadBuff(buffReader, &executionIdLen, NULL);
-    RedisModule_Assert(executionIdLen == ID_LEN);
-    size_t maxIdle = mr_BufferReaderReadLongLong(buffReader, NULL);
-    size_t nSteps = mr_BufferReaderReadLongLong(buffReader, NULL);
+static void MR_FreeMalformedStep(void *context) {
+    Step* step = context;
+    if (step->bStep.args && step->bStep.argsType && step->bStep.argsType->free) {
+        step->bStep.argsType->free(step->bStep.args);
+        step->bStep.args = NULL;
+    }
+    if (step->bStep.name) {
+        MR_FREE(step->bStep.name);
+        step->bStep.name = NULL;
+    }
+}
 
+static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
+    bool failed = true;
+    errdefer(failed, { MR_FreeMalformedStep(step); });
+
+    int readError = 0;
+    long long stepTypeValue = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || stepTypeValue < StepType_Reader || stepTypeValue > StepType_InternalCommand) {
+        return false;
+    }
+    step->bStep.type = (StepType)stepTypeValue;
+
+    long long hasName = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || (hasName != 0 && hasName != 1)) {
+        return false;
+    }
+
+    size_t nameLen = 0;
+    char* name = NULL;
+    if (hasName) {
+        name = mr_BufferReaderReadBuff(buffReader, &nameLen, &readError);
+        if (readError || !name || nameLen == 0 || name[nameLen - 1] != '\0') {
+            return false;
+        }
+    }
+
+    long long hasArgs = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || (hasArgs != 0 && hasArgs != 1)) {
+        return false;
+    }
+
+    StepDefinition* sd = NULL;
+    if (step->bStep.type == StepType_Reshuffle || step->bStep.type == StepType_Collect) {
+        if (hasName || hasArgs) {
+            return false;
+        }
+    } else {
+        if (!name || !*name) {
+            return false;
+        }
+        sd = MR_GetStepDefinition(step->bStep.type, name);
+        if (!sd) {
+            return false;
+        }
+        step->bStep.argsType = sd->type;
+        if ((step->bStep.argsType != NULL) != (hasArgs != 0)) {
+            return false;
+        }
+        if (hasArgs) {
+            if (!step->bStep.argsType || !step->bStep.argsType->deserialize || !step->bStep.argsType->free) {
+                return false;
+            }
+            MRError* argsError = NULL;
+            step->bStep.args = step->bStep.argsType->deserialize(buffReader, &argsError);
+            if (argsError) {
+                MR_ErrorFree(argsError);
+                return false;
+            }
+            if (!step->bStep.args) {
+                return false;
+            }
+        }
+        /* Keep the name in the input buffer until decoding succeeds. */
+        step->bStep.name = MR_STRDUP(name);
+    }
+
+    MR_InitializeFromStepDef(step, sd);
+    failed = false;
+    return true;
+}
+
+static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
+    int readError = 0;
+    size_t executionIdLen = 0;
+    const char* executionId = mr_BufferReaderReadBuff(buffReader, &executionIdLen, &readError);
+    if (readError || !executionId || executionIdLen != ID_LEN) {
+        return NULL;
+    }
+
+    long long maxIdleValue = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || maxIdleValue < 0 || (unsigned long long)maxIdleValue > (unsigned long long)SIZE_MAX) {
+        return NULL;
+    }
+
+    long long nStepsValue = mr_BufferReaderReadLongLong(buffReader, &readError);
+    if (readError || nStepsValue <= 0) {
+        return NULL;
+    }
+
+    /* Each step has at least three serialized integer fields: type, name flag and args flag. */
+    size_t remaining = buffReader->buff->size - buffReader->location;
+    size_t minStepSize = 3 * sizeof(long);
+    if ((unsigned long long)nStepsValue > remaining / minStepSize) {
+        return NULL;
+    }
+
+    size_t nSteps = (size_t)nStepsValue;
     Execution* e = MR_ExecutionAlloc();
     memcpy(e->id, executionId, ID_LEN);
-    snprintf(e->idStr, STR_ID_LEN, "%.*s-%lld", REDISMODULE_NODE_ID_LEN, e->id, *(long long*)&e->id[REDISMODULE_NODE_ID_LEN]);
-    e->timeoutMS = maxIdle;
+    snprintf(e->idStr, STR_ID_LEN, "%.*s-%lld", REDISMODULE_NODE_ID_LEN, e->id,
+             *(long long*)&e->id[REDISMODULE_NODE_ID_LEN]);
+    e->timeoutMS = (size_t)maxIdleValue;
 
     Step* child = NULL;
-    for (size_t i = 0 ; i < nSteps ; ++i) {
-        Step s;
-        s.bStep.type = mr_BufferReaderReadLongLong(buffReader, NULL);
-        if (mr_BufferReaderReadLongLong(buffReader, NULL)) {
-            /* read step name */
-            s.bStep.name = MR_STRDUP(mr_BufferReaderReadString(buffReader, NULL));
-        } else {
-            s.bStep.name = NULL;
+    for (size_t i = 0; i < nSteps; ++i) {
+        Step s = {0};
+        if (!MR_DeserializeStep(buffReader, &s)) {
+            MR_FreeExecution(e);
+            return NULL;
         }
-
-        StepDefinition* sd = MR_GetStepDefinition(s.bStep.type, s.bStep.name);
-        if (sd) {
-            s.bStep.argsType = sd->type;
-        } else {
-            s.bStep.argsType = NULL;
-        }
-
-        if (mr_BufferReaderReadLongLong(buffReader, NULL)) {
-            /* read step args */
-            MRError* err = NULL;
-            s.bStep.args = s.bStep.argsType->deserialize(buffReader, &err);
-            // todo: handle deserialization failure
-            RedisModule_Assert(!err);
-        } else {
-            s.bStep.args = NULL;
-        }
-
-        MR_InitializeFromStepDef(&s, sd);
         s.flags = 0;
         s.index = i;
         s.child = child;
@@ -1164,10 +1245,24 @@ int MR_ClusterExecuteInternalCommands(RedisModuleCtx *ctx, RedisModuleString *ms
     mr_BufferReader buffReader;
     mr_BufferReaderInit(&buffReader, &buff);
     Execution* e = MR_ExecutionDeserialize(&buffReader);
+    if (!e) {
+        RedisModule_ReplyWithError(ctx, "ERR malformed execution data");
+        return REDISMODULE_OK;
+    }
+
+    /* This entry point runs internal commands only; reject any other step type before replying. */
+    for (size_t i = 0; i < array_len(e->steps); ++i) {
+        Step* s = e->steps + i;
+        if (s->bStep.type != StepType_InternalCommand || !s->internalCommand.command) {
+            MR_FreeExecution(e);
+            RedisModule_ReplyWithError(ctx, "ERR malformed execution data");
+            return REDISMODULE_OK;
+        }
+    }
+
     RedisModule_ReplyWithArray(ctx, array_len(e->steps));
-    for (int i = 0; i < array_len(e->steps); i++) {
+    for (size_t i = 0; i < array_len(e->steps); ++i) {
         Step *s = e->steps + i;
-        RedisModule_Assert(s->bStep.type == StepType_InternalCommand);
         s->internalCommand.command(ctx, s->bStep.args);
     }
     MR_FreeExecution(e);
@@ -1228,21 +1323,20 @@ static void MR_ReceiveExecution(void* pd) {
     mr_BufferReaderInit(&buffReader, &buff);
     Execution* e = MR_ExecutionDeserialize(&buffReader);
 
-    /* We must take the Redis GIL to free the payload,
-     * RedisModuleString refcount are not thread safe.
-     * We better do it here and stuck on of the threads
-     * in the thread pool then do it on the event loop.
-     * Possible optimization would be to batch multiple
-     * payloads into one GIL locking */
+    /* RedisModuleString refcounts are not thread safe. */
     RedisModule_ThreadSafeContextLock(mr_staticCtx);
     RedisModule_FreeString(NULL, payload);
     RedisModule_ThreadSafeContextUnlock(mr_staticCtx);
+
+    /* A malformed execution is dropped; do not queue a NULL execution for processing. */
+    if (!e) {
+        return;
+    }
 
     /* Finish deserializing the execution, we need to
      * return to the event loop and save the execution
      * in the executions dictionary */
     MR_EventLoopAddTask(MR_ReceivedExecution, e);
-
 }
 
 /* Remote function call, runs on the event loop */
@@ -1903,6 +1997,11 @@ static void MR_RemoteTaskDoneProcessesResult(const char *id, RemoteTaskResult re
     RemoteTaksMsg *msgBase = mr_dictFetchValue(mrCtx.remoteDict, id);
     if (!msgBase) {
         RedisModule_Log(NULL, "warning", "Got a remote task done on none existing ID %.*s", REDISMODULE_NODE_ID_LEN, id);
+        if (remoteTaskRes.replyType == ReplyType_OK) {
+            MR_RecordFree(remoteTaskRes.res);
+        } else {
+            MR_ErrorFree(remoteTaskRes.error);
+        }
         return;
     }
 
@@ -1965,8 +2064,16 @@ static void MR_RemoteTaskDone(RedisModuleCtx *ctx, const char *sender_id, uint8_
     RemoteTaskResult remoteTaskRes;
 
     if (mr_BufferReaderReadLongLong(&buffReader, NULL)) {
-        remoteTaskRes.res = MR_RecordDeSerialize(&buffReader);
-        remoteTaskRes.replyType = ReplyType_OK;
+        Record* result = MR_RecordDeSerialize(&buffReader);
+        if (MR_IsError(result)) {
+            const char* error = MR_ErrorRecordGetError(result);
+            remoteTaskRes.error = MR_ErrorCreate(error, strlen(error));
+            remoteTaskRes.replyType = ReplyType_ERROR;
+            MR_RecordFree(result);
+        } else {
+            remoteTaskRes.res = result;
+            remoteTaskRes.replyType = ReplyType_OK;
+        }
     } else {
         const char* errMsg = mr_BufferReaderReadString(&buffReader, NULL);
         remoteTaskRes.error = MR_ErrorCreate(errMsg, strlen(errMsg));
@@ -2048,17 +2155,43 @@ static void MR_RemoteTaskInternal(void* pd) {
     StepDefinition* sd = mr_dictFetchValue(mrCtx.remoteTasksDict, remoteTaskName);
     RedisModule_Assert(sd);
 
-    MRError* error = NULL;
-    void *args = sd->type->deserialize(&buffReader, &error);
-    /* todo: handler serialization failure */
-
-    Record *r = MR_RecordDeSerialize(&buffReader);
-    /* todo: handler serialization failure */
-
     RunOnKeyReplyMsg *replyMsg = MR_ALLOC(sizeof(*replyMsg));
     replyMsg->sender = MR_STRDUP(sender);
     replyMsg->id = MR_ALLOC(idLen);
     memcpy(replyMsg->id, id, idLen);
+
+    MRError* error = NULL;
+    void *args = sd->type->deserialize(&buffReader, &error);
+    if (error || !args) {
+        if (args && sd->type->free) {
+            sd->type->free(args);
+        }
+        if (!error) {
+            static const char message[] = "failed to deserialize remote task arguments";
+            error = MR_ErrorCreate(message, sizeof(message) - 1);
+        }
+        MR_RemoteTaskErrorOnRemote(replyMsg, error);
+        RedisModule_ThreadSafeContextLock(mr_staticCtx);
+        RedisModule_FreeString(NULL, payload);
+        RedisModule_ThreadSafeContextUnlock(mr_staticCtx);
+        return;
+    }
+
+    Record *r = MR_RecordDeSerialize(&buffReader);
+
+    if (MR_IsError(r)) {
+        const char* errorMessage = MR_ErrorRecordGetError(r);
+        MRError* recordError = MR_ErrorCreate(errorMessage, strlen(errorMessage));
+        MR_RecordFree(r);
+        if (args && sd->type->free) {
+            sd->type->free(args);
+        }
+        MR_RemoteTaskErrorOnRemote(replyMsg, recordError);
+        RedisModule_ThreadSafeContextLock(mr_staticCtx);
+        RedisModule_FreeString(NULL, payload);
+        RedisModule_ThreadSafeContextUnlock(mr_staticCtx);
+        return;
+    }
 
     ((RemoteTask)sd->callback)(r, args, MR_RemoteTaskDoneOnRemote, MR_RemoteTaskErrorOnRemote, replyMsg);
 
