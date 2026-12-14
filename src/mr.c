@@ -1117,7 +1117,7 @@ static void MR_FreeMalformedStep(void *context) {
 
 static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
     bool failed = true;
-    errdefer(failed, MR_FreeMalformedStep, step);
+    errdefer(failed, { MR_FreeMalformedStep(step); });
 
     int readError = 0;
     long long stepTypeValue = mr_BufferReaderReadLongLong(buffReader, &readError);
