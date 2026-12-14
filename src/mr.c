@@ -1997,6 +1997,11 @@ static void MR_RemoteTaskDoneProcessesResult(const char *id, RemoteTaskResult re
     RemoteTaksMsg *msgBase = mr_dictFetchValue(mrCtx.remoteDict, id);
     if (!msgBase) {
         RedisModule_Log(NULL, "warning", "Got a remote task done on none existing ID %.*s", REDISMODULE_NODE_ID_LEN, id);
+        if (remoteTaskRes.replyType == ReplyType_OK) {
+            MR_RecordFree(remoteTaskRes.res);
+        } else {
+            MR_ErrorFree(remoteTaskRes.error);
+        }
         return;
     }
 
