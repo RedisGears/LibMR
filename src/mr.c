@@ -20,6 +20,7 @@
 #include "utils/thpool.h"
 #include "utils/adlist.h"
 #include "utils/buffer.h"
+#include "utils/defer.h"
 
 #include <pthread.h>
 #include <hiredis.h>
@@ -1102,17 +1103,32 @@ static void MR_ReceivedExecution(void* ctx) {
     MR_ClusterCopyAndSendMsg(e->id, ACK_EXECUTION_FUNCTION_ID, e->id, ID_LEN);
 }
 
+static void MR_FreeMalformedStep(void *context) {
+    Step* step = context;
+    if (step->bStep.args && step->bStep.argsType && step->bStep.argsType->free) {
+        step->bStep.argsType->free(step->bStep.args);
+        step->bStep.args = NULL;
+    }
+    if (step->bStep.name) {
+        MR_FREE(step->bStep.name);
+        step->bStep.name = NULL;
+    }
+}
+
 static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
+    bool failed = true;
+    errdefer(failed, MR_FreeMalformedStep, step);
+
     int readError = 0;
     long long stepTypeValue = mr_BufferReaderReadLongLong(buffReader, &readError);
     if (readError || stepTypeValue < StepType_Reader || stepTypeValue > StepType_InternalCommand) {
-        goto malformed_step;
+        return false;
     }
     step->bStep.type = (StepType)stepTypeValue;
 
     long long hasName = mr_BufferReaderReadLongLong(buffReader, &readError);
     if (readError || (hasName != 0 && hasName != 1)) {
-        goto malformed_step;
+        return false;
     }
 
     size_t nameLen = 0;
@@ -1120,44 +1136,44 @@ static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
     if (hasName) {
         name = mr_BufferReaderReadBuff(buffReader, &nameLen, &readError);
         if (readError || !name || nameLen == 0 || name[nameLen - 1] != '\0') {
-            goto malformed_step;
+            return false;
         }
     }
 
     long long hasArgs = mr_BufferReaderReadLongLong(buffReader, &readError);
     if (readError || (hasArgs != 0 && hasArgs != 1)) {
-        goto malformed_step;
+        return false;
     }
 
     StepDefinition* sd = NULL;
     if (step->bStep.type == StepType_Reshuffle || step->bStep.type == StepType_Collect) {
         if (hasName || hasArgs) {
-            goto malformed_step;
+            return false;
         }
     } else {
         if (!name || !*name) {
-            goto malformed_step;
+            return false;
         }
         sd = MR_GetStepDefinition(step->bStep.type, name);
         if (!sd) {
-            goto malformed_step;
+            return false;
         }
         step->bStep.argsType = sd->type;
         if ((step->bStep.argsType != NULL) != (hasArgs != 0)) {
-            goto malformed_step;
+            return false;
         }
         if (hasArgs) {
             if (!step->bStep.argsType || !step->bStep.argsType->deserialize || !step->bStep.argsType->free) {
-                goto malformed_step;
+                return false;
             }
             MRError* argsError = NULL;
             step->bStep.args = step->bStep.argsType->deserialize(buffReader, &argsError);
             if (argsError) {
                 MR_ErrorFree(argsError);
-                goto malformed_step;
+                return false;
             }
             if (!step->bStep.args) {
-                goto malformed_step;
+                return false;
             }
         }
         /* Keep the name in the input buffer until decoding succeeds. */
@@ -1165,16 +1181,8 @@ static bool MR_DeserializeStep(mr_BufferReader* buffReader, Step* step) {
     }
 
     MR_InitializeFromStepDef(step, sd);
+    failed = false;
     return true;
-
-malformed_step:
-    if (step->bStep.args && step->bStep.argsType && step->bStep.argsType->free) {
-        step->bStep.argsType->free(step->bStep.args);
-    }
-    if (step->bStep.name) {
-        MR_FREE(step->bStep.name);
-    }
-    return false;
 }
 
 static Execution* MR_ExecutionDeserialize(mr_BufferReader* buffReader) {
