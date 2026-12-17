@@ -1778,7 +1778,10 @@ const char* MR_SerializationCtxReadBuffer(ReaderSerializationCtx* sctx, size_t* 
 }
 
 double MR_SerializationCtxReadDouble(ReaderSerializationCtx* sctx, MRError** err) {
-    return (double)MR_SerializationCtxReadLongLong(sctx, err);
+    long long bits = MR_SerializationCtxReadLongLong(sctx, err);
+    double res;
+    memcpy(&res, &bits, sizeof(res));
+    return res;
 }
 
 void MR_SerializationCtxWriteLongLong(WriteSerializationCtx* sctx, long long val, MRError** err) {
@@ -1790,7 +1793,9 @@ void MR_SerializationCtxWriteBuffer(WriteSerializationCtx* sctx, const char* buf
 }
 
 void MR_SerializationCtxWriteDouble(WriteSerializationCtx* sctx, double val, MRError** err) {
-    mr_BufferWriterWriteLongLong(sctx, (long long) val);
+    long long bits;
+    memcpy(&bits, &val, sizeof(bits));
+    mr_BufferWriterWriteLongLong(sctx, bits);
 }
 
 size_t MR_CalculateSlot(const char* buff, size_t len) {
