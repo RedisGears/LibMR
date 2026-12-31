@@ -53,6 +53,10 @@ void mr_BufferWriterWriteLongLong(mr_BufferWriter* bw, long long val){
     mr_BufferAdd(bw->buff, (char*)&val, sizeof(long));
 }
 
+void mr_BufferWriterWriteDouble(mr_BufferWriter* bw, double val){
+    mr_BufferAdd(bw->buff, (char*)&val, sizeof(val));
+}
+
 void mr_BufferWriterWriteString(mr_BufferWriter* bw, const char* str){
     mr_BufferWriterWriteBuff(bw, str, strlen(str) + 1);
 }
@@ -75,6 +79,18 @@ long long mr_BufferReaderReadLongLong(mr_BufferReader* br, int* error){
     }
     long ret = *(long*)(&br->buff->buff[br->location]);
     br->location += sizeof(long);
+    return ret;
+}
+
+double mr_BufferReaderReadDouble(mr_BufferReader* br, int* error){
+    if(br->location + sizeof(double) > br->buff->size){
+        RedisModule_Assert(error);
+        *error = 1;
+        return 0;
+    }
+    double ret;
+    memcpy(&ret, &br->buff->buff[br->location], sizeof(ret));
+    br->location += sizeof(ret);
     return ret;
 }
 
